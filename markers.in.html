@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__ · Duet markers</title>
+<style>
+*{box-sizing:border-box}body{background:#10151e;color:#edf2fb;font:16px system-ui;margin:0}main{max-width:940px;margin:4vh auto;padding:20px}section{background:#1a2432;border:1px solid #334052;border-radius:18px;padding:22px;margin:16px 0}small,p,#up{color:#b3c3d7}h1{margin:5px 0;font-size:32px}h2{font-size:21px;margin:5px 0 14px}#lyric{font-size:clamp(21px,4vw,34px);font-weight:650;margin:12px 0}#time{font:24px monospace;color:#87e4d4}button,select{cursor:pointer;background:#314157;color:white;border:0;border-radius:10px;font:bold 15px system-ui;padding:11px 15px;margin:3px}button:hover{filter:brightness(1.16)}#male{background:#87d6ff;color:#092139}#female{background:#f2b6ed;color:#2b1630}#echo,#both{background:#f8d889;color:#32280b}#toggle{background:#72deca;color:#0c2123;min-width:92px}input[type=range]{width:100%;accent-color:#72deca;margin:17px 0}#ticks{position:relative;height:9px;margin:0 8px}i{position:absolute;width:3px;height:10px;background:#f8d889}#list>div{display:flex;flex-wrap:wrap;align-items:center;border-top:1px solid #394351;padding:7px 0;gap:5px}input[type=text]{flex:1;min-width:120px;border:none;padding:10px;background:#10151e;color:white;border-radius:7px}#up,#lyric{min-height:1.5em}#save{float:right}#status{font-size:14px;color:#acccca}</style>
+<main><small>KARAOKE　 /　 ORIGINAL AUDIO</small><h1>__TITLE__</h1>
+<section><audio id="song" preload="auto" src="data:audio/mpeg;base64,__MP3__"></audio>
+<div id="time">0:00.000</div><div id="lyric">Intro</div><div id="up"></div>
+<div id="ticks"></div><input type="range" id="seek" min="0" max="__DURATION__" step=".001" value="0" aria-label="Seek">
+<button id="toggle">Play</button><button id="back">−3 s</button><button id="forward">+3 s</button><select id="speed" aria-label="Speed"><option value=".5">0.5×</option><option value=".75">0.75×</option><option selected value="1">1×</option></select>
+<p>Space to play or pause. Use ← / → to move 3 seconds. Press E for a backing response over the main vocals.</p>
+<button id="male">M　He</button><button id="female">F　She</button><button id="both">B　Together</button><button id="echo">E &nbsp; Echo</button></section>
+<section><button id="save">Export JSON</button><h2 id="count">Markers</h2><p id="status"></p><div id="list"></div><small>Click a timestamp to replay from 2 seconds earlier. Notes are optional.</small></section></main>
+<script>
+const $=id=>document.getElementById(id), a=$('song'), rows=__ROWS__,key='__STORAGE_KEY__';
+let marks=[],stored=true;
+try{marks=JSON.parse(localStorage.getItem(key)||'[]')}catch{stored=false}
+function stamp(t){const n=Math.round(t*1000);return Math.floor(n/60000)+':'+((n%60000)/1000).toFixed(3).padStart(6,'0')}
+function jump(t){a.currentTime=Math.max(0,Math.min(t,a.duration||__DURATION__))}
+function toggle(){if(a.paused)a.play();else a.pause()}
+function update(){
+ const t=a.currentTime;$('time').textContent=stamp(t);$('seek').value=t;$('toggle').textContent=a.paused?'Play':'Pause';
+ let i=rows.findIndex(r=>r[0]>t);if(i<0)i=rows.length;
+ $('lyric').textContent=i===0?'Intro':t-rows[i-1][0]>10?'Instrumental':rows[i-1][1]||'Outro';
+ $('up').textContent=rows[i]?.[1]?'Next    '+rows[i][1]:'';
+}
+function save(){try{localStorage.setItem(key,JSON.stringify(marks));stored=true}catch{stored=false}
+ $('status').textContent=stored?'Saved in this browser. Export a copy to keep your marks.':'Browser storage unavailable. Export before closing.'}
+function show(){
+ $('count').textContent='Markers · '+marks.length;$('ticks').replaceChildren();$('list').replaceChildren();
+ for(const m of marks){
+ let tick=document.createElement('i');tick.style.left=m.time/__DURATION__*100+'%';$('ticks').append(tick);
+ let row=document.createElement('div'),btn=document.createElement('button'),note=document.createElement('input'),del=document.createElement('button');
+ btn.textContent=m.role+' · '+stamp(m.time);btn.onclick=()=>{jump(m.time-2);a.play()};
+ note.type='text';note.placeholder='Words or comment';note.value=m.note;note.oninput=()=>{m.note=note.value;save()};
+ del.textContent='Remove';del.onclick=()=>{marks=marks.filter(x=>x!==m);save();show()};
+ row.append(btn,note,del);$('list').append(row)
+ }}
+function mark(role){marks.push({role,time:+a.currentTime.toFixed(3),note:''});marks.sort((x,y)=>x.time-y.time);save();show()}
+$('toggle').onclick=toggle;$('seek').oninput=e=>jump(+e.target.value);$('speed').onchange=e=>a.playbackRate=+e.target.value;
+$('back').onclick=()=>jump(a.currentTime-3);$('forward').onclick=()=>jump(a.currentTime+3);
+$('male').onclick=()=>mark('He');$('female').onclick=()=>mark('She');$('both').onclick=()=>mark('Together');
+$('echo').onclick=()=>mark('Echo');
+document.onkeydown=e=>{if(e.target.type==='text'||e.ctrlKey||e.altKey||e.metaKey||e.repeat)return;
+const fn={Space:toggle,KeyM:$('male').onclick,KeyF:$('female').onclick,KeyE:$('echo').onclick,KeyB:$('both').onclick,ArrowLeft:$('back').onclick,ArrowRight:$('forward').onclick}[e.code];if(fn){e.preventDefault();fn()}};
+$('save').onclick=()=>{const b=document.createElement('a');b.href=URL.createObjectURL(new Blob([JSON.stringify(marks,null,2)],{type:'application/json'}));b.download='__EXPORT_NAME__.json';b.click();setTimeout(()=>URL.revokeObjectURL(b.href),5000)};
+show();$('status').textContent='Mark each entrance. You can add as many as you need.';update();setInterval(update,60)
+</script></html>
