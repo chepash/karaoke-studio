@@ -1,21 +1,16 @@
-import csv
 import json
 import re
 import sys
 from pathlib import Path
 
+from timing import load
+
 p = Path(sys.argv[1]).resolve()
 d = p / "Duet"
 src = json.loads((p / "sources.json").read_text())
 shift = float((p / "offset.txt").read_text())
-rows = []
-for r in csv.DictReader(
-    (d / "parts.csv").read_text(encoding="utf-8-sig").splitlines(), delimiter=";"
-):
-    a, b = map(float, [r["start"], r["end"]])
-    assert a < b and r["part"] in ("M", "F", "MF", "E", "B")
-    rows.append((a, b, r["part"], r["text"]))
-rows.sort()
+duration = float(sys.argv[2]) if len(sys.argv) > 2 else None
+rows, timings, _ = load(d, duration, shift)
 header = (p / "karaoke.ass").read_text(encoding="utf-8-sig").split("Dialogue:")[0]
 events = [header]
 
@@ -52,23 +47,6 @@ rows = [
     (a, b, "M" if a < reveal and role == "MF" else role, text)
     for a, b, role, text in rows
 ]
-# The optional fine timing file overrides the automatic CTC pass.
-
-timing = d / "timing.csv"
-timings = {}
-if timing.exists():
-    for item in csv.DictReader(
-        timing.read_text(encoding="utf-8-sig").splitlines(), delimiter=";"
-    ):
-        timings[float(item["row"])] = item
-elif (d / "alignment.csv").exists():
-    for a, txt, *ticks in csv.reader(
-        (d / "alignment.csv").read_text(encoding="utf-8-sig").splitlines(),
-        delimiter=";",
-    ):
-        timings[float(a)] = {"lyrics": txt, "attacks": " ".join(ticks), "release": ""}
-else:
-    raise ValueError("Run voice_features.py and align_words.py first")
 
 
 def sweep(text, times, end):
@@ -126,7 +104,8 @@ def continuous(lane, i):
 
 male = cues("M")
 male_countdowns = {
-    a for i, (a, *_, start) in enumerate(male)
+    a
+    for i, (a, *_, start) in enumerate(male)
     if a - start > 0.55 and not continuous(male, i)
 }
 female = cues("F")

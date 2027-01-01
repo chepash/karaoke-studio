@@ -12,3 +12,5 @@
 !/voice_features.py
 !/test_studio.py
 !/model_paths.py
+!/timing.py
+!/media.py
