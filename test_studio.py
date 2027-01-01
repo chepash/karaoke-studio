@@ -12,6 +12,8 @@ def smoke():
         root = Path(tmp)
         for name in (
             "studio.py",
+            "timing.py",
+            "media.py",
             "model_paths.py",
             "duet.py",
             "style.ass",
@@ -123,6 +125,130 @@ def smoke():
             for line in moving
         )
         assert sum(r"\fscx0" in line for line in moving) == 1
+        # Inspect emitted cues for both directions of a solo/duet handoff.
+        for solo in ("M", "F"):
+            phrases = [
+                (4, 6, solo, "First"),
+                (7, 9, "MF", "Together"),
+                (11, 13, "MF", "Again"),
+                (14, 16, solo, "Solo"),
+                (23, 25, "MF", "Restart"),
+            ]
+            (d / "parts.csv").write_text(
+                "start;end;part;text\n"
+                + "".join(f"{a};{b};{role};{word}\n" for a, b, role, word in phrases)
+            )
+            (d / "alignment.csv").write_text(
+                "".join(f"{a};{word};{a}\n" for a, _, _, word in phrases)
+            )
+            subprocess.run([sys.executable, "duet.py", str(p)], cwd=root, check=True)
+            lines = (d / "duet.ass").read_text(encoding="utf-8-sig").splitlines()
+
+            def count(tag, word, start, end, lines=lines):
+                return sum(
+                    tag in line
+                    and line.endswith(word)
+                    and f",0:00:{start:02}.00,0:00:{end:02}.00," in line
+                    for line in lines
+                )
+
+            assert count(r"\fs32", "Together", 4, 6) == 1
+            assert count(r"\fs54", "Together", 6, 7) == 1
+            assert count(r"\fs54", "Together", 7, 9) == 2
+            assert count(r"\fs32", "Again", 7, 9) == 2
+            assert count(r"\fs54", "Again", 9, 11) == 2
+            assert count(r"\fs54", "Solo", 13, 14) == 1
+            assert not any(r"\fs32" in x and x.endswith("Restart") for x in lines)
+            assert count(r"\fs54", "Restart", 20, 23) == 2
+            assert sum(r"\fscx0" in x for x in lines) == 3
+        # Synthetic audio and two different aspect ratios, no models or user files.
+        for color, size in [("red", "320x180"), ("blue", "180x320")]:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    f"color={color}:s={size}",
+                    "-frames:v",
+                    "1",
+                    f"{color}.png",
+                ],
+                cwd=root,
+                check=True,
+            )
+        studio(
+            "init",
+            "slides",
+            str(p / "Instrumental.wav"),
+            "--images",
+            "red.png",
+            "blue.png",
+        )
+        slides = root / "Projects/03 - slides"
+
+        def sample_rgb(t):
+            return subprocess.check_output(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-ss",
+                    str(t),
+                    "-i",
+                    slides / "background.mkv",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "scale=1:1",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ]
+            )
+
+        assert sample_rgb(1)[0] > 200
+        assert max(sample_rgb(3.5)) < 50
+        assert sample_rgb(6)[2] > 200
+        sd = slides / "Duet"
+        (sd / "parts.csv").write_text("start;end;part;text\n0.5;1;1;Test\n4;6;2;Next\n")
+        (sd / "alignment.csv").write_text("0.5;Test;0.5\n4;Old;4\n")
+        manual = "row;lyrics;attacks;release\n4;Ne|xt;4 5;5.8\n"
+        (sd / "timing.csv").write_text(manual)
+        (sd / "vocalises.csv").write_text(
+            "part;lyrics;attacks;release\n12;La-|la;1.2 2;3\n"
+        )
+        studio("check", "slides")
+        studio("review", "slides", "--seconds", "2")
+        result = root / "Result/03 - slides"
+        assert list(result.glob("Review-*/*.mp4"))
+        assert (sd / "timing.csv").read_text() == manual
+        assert (sd / "duet.ass").read_text(encoding="utf-8-sig").count(
+            r"\kf80}La-"
+        ) == 2
+        shutil.copy(slides / "Flowers/Full/mix.wav", slides / "Instrumental.wav")
+        studio("render", "slides")
+        studio("cover", "slides", "--at", "0.2")
+        assert (result / "Cover.jpg").stat().st_size > 0
+        for invalid, message in [
+            ("4;Ne|xt;4;5", "wrong number"),
+            ("4;Wrong;4;5", "stale text"),
+            ("4;Ne|xt;4 3;5", "non-increasing"),
+            ("4;Next;4;5\n4;Next;4;6", "duplicate"),
+        ]:
+            (sd / "timing.csv").write_text("row;lyrics;attacks;release\n" + invalid)
+            err = subprocess.run(
+                [sys.executable, "studio.py", "check", "slides"],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            assert err.returncode and message in err.stderr, err.stderr
         print("OK")
 
 

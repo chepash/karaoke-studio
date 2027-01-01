@@ -8,9 +8,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+from media import review_ranges, slideshow
 from model_paths import MODELS
+from timing import load, vocalises
 
 ROOT = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
@@ -26,6 +29,9 @@ parser.add_argument(
         "choir",
         "mix",
         "preview",
+        "check",
+        "review",
+        "cover",
         "render",
     ],
 )
@@ -33,10 +39,22 @@ parser.add_argument("id")
 parser.add_argument("video", nargs="?", type=Path)
 parser.add_argument("--title", help="Track name for the numbered result folder at init")
 parser.add_argument("--at", type=float, default=0)
-parser.add_argument("--seconds", type=float, default=15)
+parser.add_argument("--seconds", type=float)
 parser.add_argument("--language", default="en")
 parser.add_argument("--with-choir", action="store_true")
+parser.add_argument("--version", type=int, default=1, help="Render number for cover")
+parser.add_argument(
+    "--images", nargs="+", type=Path, help="Ordered backgrounds for audio input"
+)
+parser.add_argument(
+    "--fade", type=float, default=0.6, help="Seconds per fade to/from black"
+)
 args = parser.parse_args()
+if args.seconds is None:
+    args.seconds = 5 if args.action == "review" else 15
+if args.images and args.action not in ("init", "start"):
+    parser.error("--images is only valid for init/start")
+images = [image.resolve() for image in args.images or []]
 if not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.id):
     parser.error("Use a short project slug")
 video = args.video.resolve() if args.video else None
@@ -126,13 +144,21 @@ def duration(file):
 
 def init():
     if p.exists() or not video or not video.is_file():
-        parser.error("Supply a local video and a new id")
+        parser.error("Supply a local video or audio with --images and a new id")
+    source = video
+    if images:
+        source = p / "background.mkv"
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            generated = Path(tmp) / source.name
+            slideshow(ff, video, images, generated, duration(video), args.fade)
+            p.mkdir(parents=True)
+            generated.replace(source)
     d.mkdir(parents=True, exist_ok=True)
     f.mkdir(parents=True, exist_ok=True)
     if not mix.exists():
         ff(
             "-i",
-            video,
+            source,
             "-map",
             "0:a:0",
             "-af",
@@ -144,7 +170,7 @@ def init():
             p / "extract.wav",
         )
         (p / "extract.wav").replace(mix)
-    if abs(duration(video) - duration(mix)) > 0.25:
+    if abs(duration(source) - duration(mix)) > 0.25:
         raise ValueError("Check audio length and video credits")
     shutil.copy("style.ass", p / "karaoke.ass")
     (p / "offset.txt").write_text("0")
@@ -156,7 +182,16 @@ def init():
                 "studio": 1,
                 "id": args.id,
                 "result_folder": out.name,
-                "video": str(video),
+                "video": str(source),
+                **(
+                    {
+                        "original": str(video),
+                        "images": list(map(str, images)),
+                        "fade": args.fade,
+                    }
+                    if images
+                    else {}
+                ),
                 "audio": str(mix),
                 "reveal": 0,
             },
@@ -306,7 +341,9 @@ def draft():
 
 def markers():
     rows = []
-    for row in sorted(read(parts), key=lambda r: float(r["start"])):
+    for row in sorted(
+        read(parts) + list(vocalises(d)), key=lambda r: float(r["start"])
+    ):
         a = float(row["start"])
         if rows and row["part"] == "B" and abs(a - rows[-1][0]) < 0.1:
             rows[-1][1] += "  /  " + row["text"]
@@ -383,28 +420,16 @@ def blend():
     (p / "new.wav").replace(wet)
 
 
-def render():
+def render(clip=None):
     cfg = json.loads(config.read_text())
     source = Path(cfg["video"])
-    track = wet if args.with_choir else dry
+    track = mix if clip else (wet if args.with_choir else dry)
     length = duration(track)
     if abs(length - duration(source)) > 0.25:
         raise ValueError("Check soundtrack duration")
-    rows = read(parts)
-    starts = [float(r["start"]) for r in rows]
-    if (
-        not rows
-        or len(set(starts)) != len(rows)
-        or any(
-            float(r["end"]) > length + 0.03 or re.search(r"[{}\\]", r["text"])
-            for r in rows
-        )
-    ):
-        raise ValueError(
-            "Check duplicate starts, duration or ASS control characters in parts.csv"
-        )
-    run(sys.executable, ROOT / "duet.py", p)
-    preview = args.action == "preview"
+    if not clip:
+        run(sys.executable, ROOT / "duet.py", p, length)
+    preview = clip is not None or args.action == "preview"
     out.mkdir(parents=True, exist_ok=True)
     name = ("Preview" if preview else "Karaoke") + (
         " - Choir" if args.with_choir else ""
@@ -422,10 +447,14 @@ def render():
                 break
             i += 1
     t = args.at if preview else 0
-    if not 0 <= t < duration(track) or args.seconds <= 0:
+    seconds = args.seconds
+    if clip:
+        t, stop, dest = clip
+        seconds = stop - t
+    if not 0 <= t < duration(track) or seconds <= 0:
         raise ValueError("Invalid preview range")
     seek = ["-ss", str(t)] if t else []
-    limit = ["-t", str(args.seconds)] if preview else []
+    limit = ["-t", str(seconds)] if preview else []
     vf = f"scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,setpts=PTS+{t}/TB,ass=duet.ass,setpts=PTS-{t}/TB"
     extra = []
     filters = ["-map", "0:v:0", "-vf", vf]
@@ -496,7 +525,7 @@ def render():
     if (
         abs(
             duration(p / "pending.mp4")
-            - (min(args.seconds, duration(source) - t) if preview else duration(source))
+            - (min(seconds, duration(source) - t) if preview else duration(source))
         )
         > 0.3
     ):
@@ -531,6 +560,37 @@ def render():
         print(guide)
 
 
+def check(review=False):
+    length = duration(mix)
+    shift = float((p / "offset.txt").read_text())
+    rows, _, warnings = load(d, length, shift)
+    run(sys.executable, ROOT / "duet.py", p)
+    for t, reason in warnings:
+        print(f"{t:.2f}s: {reason}")
+    print(f"{len(rows)} rows, {len(warnings)} review points")
+    if review:
+        out.mkdir(parents=True, exist_ok=True)
+        ranges = review_ranges(warnings, length, args.seconds, shift)
+        if ranges:
+            target = Path(tempfile.mkdtemp(prefix="Review-", dir=out))
+            for start, stop in ranges:
+                render((start, stop, target / f"{start:09.2f}-{stop:09.2f}.mp4"))
+
+
+def cover():
+    # Extract from the finished render so the frame includes any title artwork.
+    name = "Karaoke - Choir" if args.with_choir else "Karaoke"
+    suffix = "" if args.version == 1 else f" {args.version}"
+    source = out / f"{name}{suffix}.mp4"
+    if not source.is_file() or not 0 <= args.at < duration(source):
+        raise ValueError("Render first and choose a frame within the video")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        frame = Path(tmp) / "Cover.jpg"
+        ff("-ss", args.at, "-i", source, "-frames:v", 1, "-q:v", 1, frame)
+        frame.replace(out / frame.name)
+    print(out / "Cover.jpg")
+
+
 if args.action in ("start", "init"):
     init()
 elif not config.exists() or video:
@@ -550,3 +610,8 @@ if args.action == "mix":
     blend()
 if args.action in ("preview", "render"):
     render()
+
+if args.action in ("check", "review"):
+    check(args.action == "review")
+if args.action == "cover":
+    cover()
