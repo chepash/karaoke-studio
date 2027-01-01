@@ -123,6 +123,41 @@ def smoke():
             for line in moving
         )
         assert sum(r"\fscx0" in line for line in moving) == 1
+        # Inspect emitted cues for both directions of a solo/duet handoff.
+        for solo in ("M", "F"):
+            phrases = [
+                (4, 6, solo, "First"),
+                (7, 9, "MF", "Together"),
+                (11, 13, "MF", "Again"),
+                (14, 16, solo, "Solo"),
+                (23, 25, "MF", "Restart"),
+            ]
+            (d / "parts.csv").write_text(
+                "start;end;part;text\n"
+                + "".join(f"{a};{b};{role};{word}\n" for a, b, role, word in phrases)
+            )
+            (d / "alignment.csv").write_text(
+                "".join(f"{a};{word};{a}\n" for a, _, _, word in phrases)
+            )
+            subprocess.run([sys.executable, "duet.py", str(p)], cwd=root, check=True)
+            lines = (d / "duet.ass").read_text(encoding="utf-8-sig").splitlines()
+
+            def count(tag, word, start, end):
+                return sum(
+                    tag in line and line.endswith(word)
+                    and f",0:00:{start:02}.00,0:00:{end:02}.00," in line
+                    for line in lines
+                )
+
+            assert count(r"\fs32", "Together", 4, 6) == 1
+            assert count(r"\fs54", "Together", 6, 7) == 1
+            assert count(r"\fs54", "Together", 7, 9) == 2
+            assert count(r"\fs32", "Again", 7, 9) == 2
+            assert count(r"\fs54", "Again", 9, 11) == 2
+            assert count(r"\fs54", "Solo", 13, 14) == 1
+            assert not any(r"\fs32" in x and x.endswith("Restart") for x in lines)
+            assert count(r"\fs54", "Restart", 20, 23) == 2
+            assert sum(r"\fscx0" in x for x in lines) == 3
         print("OK")
 
 

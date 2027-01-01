@@ -111,16 +111,24 @@ def cues(part):
             continue
         prev = lane[-1][1] if lane else 0
         assert prev <= a
-        start = max(prev, a - (2.62 if part == "F" and not lane else 3))
-        if a - prev < 1.65:
-            if lane and role != "MF" and lane[-1][2] == role:
-                lane[-1][1] = a
+        # During a short breath promote the preview without moving the attack.
+        lead_in = 2.62 if part == "F" and not lane else 3
+        start = max(prev, a - lead_in)
+        if not lane and a < 1.65:
             start = a
         lane.append([a, b, role, text, kf, start])
     return lane
 
 
+def continuous(lane, i):
+    return i > 0 and abs(lane[i - 1][1] - lane[i][-1]) < 0.01
+
+
 male = cues("M")
+male_countdowns = {
+    a for i, (a, *_, start) in enumerate(male)
+    if a - start > 0.55 and not continuous(male, i)
+}
 female = cues("F")
 second = cues("B")
 for start_b, end_b, *_, cue_b in second:
@@ -137,8 +145,8 @@ def geometry(part, a, b, start):
     for _, stop, _, _, _, cue in male:
         if start >= stop or cue >= b:
             continue
-        if cue > a + 0.72:
-            return 581, (cue - 0.7, cue, -113)
+        if cue > a + 0.4:
+            return 581, (max(a, cue - 0.7), cue, -113)
         if stop > a and stop + 0.7 < b:
             return 468, (stop, stop + 0.7, 113)
         return 468, None
@@ -162,23 +170,17 @@ for part, lane, color in [
         y, motion = geometry(part, a, b, start)
         if motion:
             print("Motion:", part, a, motion)
-        # One countdown for a joint entrance, timed to the entering singer.
-        bar = a - start > 0.55 and (
-            role != "MF"
-            or part == "M"
-            or not any(x[0] == a and a - x[-1] > 0.55 for x in male)
-        )
-        if role == "MF" and part == "M" and a - start <= 0.55:
-            bar = False
-        if role == "MF" and part == "F" and start == a and i and lane[i - 1][1] < a:
-            start = lane[i - 1][1]
-        preview = nxt and nxt[0] - b < 1.65
-        # Keep the panel stable across consecutive lyrics in the same lane.
-        fadein = 0 if i and abs(lane[i - 1][1] - start) < 0.01 else 130
-        fadeout = 0 if nxt and abs(nxt[-1] - b) < 0.01 else 150
-        if nxt and part == "F" and nxt[2] == "MF" and nxt[-1] == nxt[0]:
-            fadeout = 0
-        text_in = 0 if start < a - 0.009 else 100
+        # A continuous panel needs neither a fresh countdown nor a text fade.
+        continuing = continuous(lane, i)
+        joined = nxt is not None and continuous(lane, i + 1)
+        # If both singers enter together, count down once in the lower lane.
+        bar = not continuing and a - start > 0.55
+        if bar and role == "MF" and part == "F":
+            bar = a not in male_countdowns
+        fadein = 0 if continuing else 130
+        fadeout = 0 if joined else 150
+        text_out = 0 if joined else 110
+        text_in = 0 if continuing or start < a - 0.009 else 100
         fx = rf"\fad({fadein},{fadeout})"
         for width, ink, alpha in [(1200, "1C140E", "25"), (6, color, "00")]:
             put(
@@ -213,7 +215,7 @@ for part, lane, color in [
             a,
             style
             + place(640, cy, start, None)
-            + rf"\fad({min(130, round((a - start) * 1000))},0)\1c&HFFFFFF&",
+            + rf"\fad({min(fadein, round((a - start) * 1000))},0)\1c&HFFFFFF&",
             text,
         )
         put(
@@ -221,11 +223,11 @@ for part, lane, color in [
             b,
             style
             + place(640, cy, a, motion)
-            + rf"\1c&H{color}&\2c&HFFFFFF&\fad({text_in},110)",
+            + rf"\1c&H{color}&\2c&HFFFFFF&\fad({text_in},{text_out})",
             kf,
         )
-        if preview:
-            cue = max(a, nxt[0] - 4)
+        if joined:
+            cue = max(a, nxt[0] - 4) if motion else a
             pos_y = y + 80
             travel = motion
             if motion:
@@ -237,7 +239,7 @@ for part, lane, color in [
             put(
                 cue,
                 b,
-                rf"\an5{place(640, pos_y, cue, travel)}\fs32\fad(120,110)\bord1\shad0\1c&HE6DBCF&",
+                rf"\an5{place(640, pos_y, cue, travel)}\fs32\fad(0,0)\bord1\shad0\1c&HE6DBCF&",
                 nxt[3],
             )
 
